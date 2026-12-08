@@ -5,15 +5,37 @@ set -eu
 # the stock qemu entries require zero ELF pad bytes, uruntime stamps AI there
 # so AppImages would fail to exec, these entries ignore osabi, pad and e_type
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends qemu-user-static
+# newer Ubuntu releases (resolute) turned qemu-user-static into a virtual package
+# provided by qemu-user-binfmt, which depends on the now static qemu-user
+sudo apt-get install -y --no-install-recommends qemu-user-static ||
+	sudo apt-get install -y --no-install-recommends qemu-user-binfmt
 
 if [ ! -e /proc/sys/fs/binfmt_misc/register ]; then
 	sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
 fi
 
+# the interpreter must be a static binary, it is opened by the kernel (F flag)
+# and then runs inside the container where the host libraries do not exist
+# 24.04 ships it as qemu-binfmt/<arch>-binfmt-P, resolute as /usr/bin/qemu-<arch>
+find_interpreter() {
+	for _i in \
+		"/usr/libexec/qemu-binfmt/$1-binfmt-P" \
+		"/usr/bin/qemu-$1-static" \
+		"/usr/bin/qemu-$1"
+	do
+		if [ -x "$_i" ]; then
+			echo "$_i"
+			return 0
+		fi
+	done
+	>&2 echo "ERROR: no qemu user emulator found for '$1'"
+	return 1
+}
+
 register() {
+	_interp=$(find_interpreter "$1")
 	sudo sh -c "echo -1 > /proc/sys/fs/binfmt_misc/qemu-$1" 2>/dev/null || true
-	printf ':qemu-%s:M::%s:%s:/usr/libexec/qemu-binfmt/%s-binfmt-P:OPF\n' "$1" "$2" "$3" "$1" |
+	printf ':qemu-%s:M::%s:%s:%s:OPF\n' "$1" "$2" "$3" "$_interp" |
 		sudo tee /proc/sys/fs/binfmt_misc/register
 }
 #                                     magic (e_machine last)                                 mask
